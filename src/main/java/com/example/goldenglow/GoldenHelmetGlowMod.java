@@ -20,20 +20,6 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 
-/**
- * Добавляет золотому шлему механику свечения, как у факела:
- * пока шлем надет, вокруг игрока ставится невидимый источник света
- * (блок minecraft:light, уровень 15), который следует за игроком.
- *
- * ВАЖНО: начиная с версии 26.1 Minecraft поставляется без обфускации —
- * это значит, что имена классов вроде ServerPlayer / EquipmentSlot /
- * LightBlock ниже являются настоящими именами из кода Mojang, а не
- * маппингом поверх обфусцированного кода (Loom для 26.x их больше не
- * подключает). Если при сборке компилятор укажет на несовпадение имён —
- * открой актуальную документацию/исходники Minecraft 26.2 и поправь
- * импорты/названия методов по месту; сама логика (тик -> проверка шлема
- * -> постановка/снятие блока LIGHT) меняться не должна.
- */
 public class GoldenHelmetGlowMod implements ModInitializer {
 
     public static final String MOD_ID = "golden-helmet-glow";
@@ -44,6 +30,8 @@ public class GoldenHelmetGlowMod implements ModInitializer {
 
     // UUID игрока -> позиция, где сейчас стоит наш световой блок
     private final Map<UUID, BlockPos> activeLights = new HashMap<>();
+    // UUID игрока -> последняя позиция ног, чтобы понимать, что игрок сдвинулся
+    private final Map<UUID, BlockPos> lastFeetPos = new HashMap<>();
 
     @Override
     public void onInitialize() {
@@ -54,7 +42,9 @@ public class GoldenHelmetGlowMod implements ModInitializer {
         // Убираем свет, если игрок вышел с сервера, чтобы не оставлять "висящие" блоки света
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
             ServerPlayer player = handler.getPlayer();
-            removeLightFor(player.getUUID(), (ServerLevel) player.level());
+            UUID id = player.getUUID();
+            removeLightFor(id, (ServerLevel) player.level());
+            lastFeetPos.remove(id);
         });
     }
 
@@ -71,38 +61,61 @@ public class GoldenHelmetGlowMod implements ModInitializer {
         ItemStack helmet = player.getItemBySlot(EquipmentSlot.HEAD);
         boolean wearingGoldenHelmet = helmet.is(Items.GOLDEN_HELMET);
 
-        BlockPos previousPos = activeLights.get(id);
-        BlockPos currentPos = player.blockPosition();
+        BlockPos feetPos = player.blockPosition();
+        BlockPos previousLightPos = activeLights.get(id);
 
         if (!wearingGoldenHelmet) {
             // Шлем сняли/не надет — убираем старый свет, если он был
-            if (previousPos != null) {
-                clearLightBlock(level, previousPos);
+            if (previousLightPos != null) {
+                clearLightBlock(level, previousLightPos);
                 activeLights.remove(id);
             }
+            lastFeetPos.remove(id);
             return;
         }
 
-        // Шлем надет, но игрок сменил позицию — переносим свет
-        if (previousPos != null && !previousPos.equals(currentPos)) {
-            clearLightBlock(level, previousPos);
-            activeLights.remove(id);
-        }
+        BlockPos previousFeetPos = lastFeetPos.get(id);
+        boolean moved = previousFeetPos == null || !previousFeetPos.equals(feetPos);
 
-        // Если на текущей позиции ещё нет нашего света — пытаемся поставить
-        if (!activeLights.containsKey(id)) {
-            placeLightIfPossible(level, currentPos, id);
+        if (moved) {
+            lastFeetPos.put(id, feetPos);
+            if (previousLightPos != null) {
+                clearLightBlock(level, previousLightPos);
+                activeLights.remove(id);
+            }
+            placeLightNearPlayer(level, feetPos, id);
+        } else if (previousLightPos == null) {
+            // Игрок стоит на месте, но в прошлый раз не нашлось свободного места
+            // (например, все кандидаты были заняты дверью) — пробуем ещё раз.
+            placeLightNearPlayer(level, feetPos, id);
         }
     }
 
-    private void placeLightIfPossible(ServerLevel level, BlockPos pos, UUID playerId) {
+    private void placeLightNearPlayer(ServerLevel level, BlockPos feetPos, UUID playerId) {
+        BlockPos[] candidates = {
+                feetPos.above(),
+                feetPos,
+                feetPos.above(2)
+        };
+
+        for (BlockPos candidate : candidates) {
+            if (placeLightIfPossible(level, candidate, playerId)) {
+                return;
+            }
+        }
+    }
+
+    private boolean placeLightIfPossible(ServerLevel level, BlockPos pos, UUID playerId) {
         BlockState current = level.getBlockState(pos);
-        // Ставим свет только в воздух, чтобы не ломать существующие блоки
+        // Ставим свет только в настоящий воздух, чтобы никогда не ломать
+        // существующие блоки (траву, рельсы, лестницы, воду, двери и т.д.)
         if (current.isAir()) {
             BlockState lightState = Blocks.LIGHT.defaultBlockState().setValue(LightBlock.LEVEL, LIGHT_LEVEL);
             level.setBlock(pos, lightState, BLOCK_UPDATE_FLAGS);
             activeLights.put(playerId, pos);
+            return true;
         }
+        return false;
     }
 
     private void clearLightBlock(ServerLevel level, BlockPos pos) {
