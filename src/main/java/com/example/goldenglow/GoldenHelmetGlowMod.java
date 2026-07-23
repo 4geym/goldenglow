@@ -25,12 +25,9 @@ public class GoldenHelmetGlowMod implements ModInitializer {
     public static final String MOD_ID = "golden-helmet-glow";
     private static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);
     private static final int LIGHT_LEVEL = 15;
-    // Флаги обновления блока: 2 = отправить изменение клиентам, 1 = уведомить соседние блоки
     private static final int BLOCK_UPDATE_FLAGS = 3;
 
-    // UUID игрока -> позиция, где сейчас стоит наш световой блок
     private final Map<UUID, BlockPos> activeLights = new HashMap<>();
-    // UUID игрока -> последняя позиция ног, чтобы понимать, что игрок сдвинулся
     private final Map<UUID, BlockPos> lastFeetPos = new HashMap<>();
 
     @Override
@@ -39,7 +36,6 @@ public class GoldenHelmetGlowMod implements ModInitializer {
 
         ServerTickEvents.END_SERVER_TICK.register(this::onServerTick);
 
-        // Убираем свет, если игрок вышел с сервера, чтобы не оставлять "висящие" блоки света
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
             ServerPlayer player = handler.getPlayer();
             UUID id = player.getUUID();
@@ -65,7 +61,6 @@ public class GoldenHelmetGlowMod implements ModInitializer {
         BlockPos previousLightPos = activeLights.get(id);
 
         if (!wearingGoldenHelmet) {
-            // Шлем сняли/не надет — убираем старый свет, если он был
             if (previousLightPos != null) {
                 clearLightBlock(level, previousLightPos);
                 activeLights.remove(id);
@@ -85,20 +80,20 @@ public class GoldenHelmetGlowMod implements ModInitializer {
             }
             placeLightNearPlayer(level, feetPos, id);
         } else if (previousLightPos == null) {
-            // Игрок стоит на месте, но в прошлый раз не нашлось свободного места
-            // (например, все кандидаты были заняты дверью) — пробуем ещё раз.
             placeLightNearPlayer(level, feetPos, id);
         }
     }
 
-    private void placeLightNearPlayer(ServerLevel level, BlockPos feetPos, UUID playerId) {
-        BlockPos[] candidates = {
-                feetPos.above(),
-                feetPos,
-                feetPos.above(2)
-        };
+    private static final int[][] CANDIDATE_OFFSETS = {
+            {0, 1, 0}, {0, 0, 0}, {0, 2, 0}, {0, 3, 0}, {0, -1, 0},
+            {1, 1, 0}, {-1, 1, 0}, {0, 1, 1}, {0, 1, -1},
+            {1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1},
+            {1, 2, 0}, {-1, 2, 0}, {0, 2, 1}, {0, 2, -1}
+    };
 
-        for (BlockPos candidate : candidates) {
+    private void placeLightNearPlayer(ServerLevel level, BlockPos feetPos, UUID playerId) {
+        for (int[] offset : CANDIDATE_OFFSETS) {
+            BlockPos candidate = feetPos.offset(offset[0], offset[1], offset[2]);
             if (placeLightIfPossible(level, candidate, playerId)) {
                 return;
             }
@@ -107,8 +102,6 @@ public class GoldenHelmetGlowMod implements ModInitializer {
 
     private boolean placeLightIfPossible(ServerLevel level, BlockPos pos, UUID playerId) {
         BlockState current = level.getBlockState(pos);
-        // Ставим свет только в настоящий воздух, чтобы никогда не ломать
-        // существующие блоки (траву, рельсы, лестницы, воду, двери и т.д.)
         if (current.isAir()) {
             BlockState lightState = Blocks.LIGHT.defaultBlockState().setValue(LightBlock.LEVEL, LIGHT_LEVEL);
             level.setBlock(pos, lightState, BLOCK_UPDATE_FLAGS);

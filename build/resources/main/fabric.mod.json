@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "golden-helmet-glow",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "name": "Golden Helmet Glow",
   "description": "This mod adds a glowing effect like a torch to the golden helmet",
   "icon": "icon.png",
